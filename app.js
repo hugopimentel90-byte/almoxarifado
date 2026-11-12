@@ -7180,9 +7180,12 @@ async function extractProductQuantityFromPdf(file) {
       return line.items.map(i => i.str).join(' ').replace(/\s+/g, ' ').trim();
     });
 
-    // Início de uma linha de item: código "PIxxxxxxx" ou um código numérico
-    // puro de 6 a 10 dígitos (ex.: "190018026").
-    const ROW_START_REGEX = /^(?:PI\d+|\d{6,10})\s*(.*)$/;
+    // Início de uma linha de item: código com prefixo de 2-3 letras + dígitos
+    // (ex.: "PI0002689", ou "BR3127981" — série usada por itens como
+    // DETERGENTE LIQUIDO NEUTRO, que até aqui não era reconhecida e fazia a
+    // linha inteira ser descartada na extração) ou um código numérico puro
+    // de 6 a 10 dígitos (ex.: "190018026").
+    const ROW_START_REGEX = /^(?:[A-Z]{2,3}\d{4,10}|\d{6,10})\s*(.*)$/;
     // Fechamento de uma linha de item: "<descrição> <SITUAÇÃO> <QTD SOL.> <QTD> <INCUMB.>".
     // Captura a descrição (grupo 1) e a quantidade solicitada / QTD SOL. (grupo 2);
     // a SITUAÇÃO (ex.: "CAD"), a QTD já incumbida (ex.: "--") e o código de
@@ -7782,6 +7785,16 @@ async function handleConfirmRegistrarRetiradaLiberacao() {
     const produtoOriginal = it.produto.trim();
     const chave = produtoOriginal.toLowerCase();
     if (pendentesPorChave.has(chave)) return;
+
+    // "Papel higiênico" é ambíguo de propósito (pode ser Folha Dupla, vendido
+    // por rolo, ou o pacote com 4 rolos) — pergunta SEMPRE qual dos dois,
+    // mesmo quando o texto do PIM já bate exato com um produto do Estoque,
+    // pra nunca descontar do item errado por engano.
+    if (ehPapelHigienico(produtoOriginal)) {
+      pendentesPorChave.set(chave, { produtoOriginal, papelHigienico: true });
+      return;
+    }
+
     const temMatchExato = stockData.some(s => s.produto.toLowerCase() === chave);
     if (temMatchExato) return;
     pendentesPorChave.set(chave, {
@@ -7847,6 +7860,19 @@ async function finalizarRegistrarRetiradaLiberacao({ card, setor, categoria, tem
 
 let resolverItensRetiradaDados = null;
 
+// "Papel higiênico" é vendido em duas unidades bem diferentes (rolo avulso
+// ou pacote com 4 rolos) e o nome no PIM quase nunca deixa claro qual —
+// descontar do item errado por engano é um erro real de estoque (ver pedido
+// do usuário). Em vez do <select> genérico de categoria, essas duas linhas
+// abaixo mapeiam direto a pergunta "rolo ou pacote?" pro nome exato correto.
+const PAPEL_HIGIENICO_PRODUTO_ROLO = 'PAPEL HIGIÊNICO FOLHA DUPLA';
+const PAPEL_HIGIENICO_PRODUTO_PACOTE = 'PAPEL HIGIÊNICO (PACOTE C/ 04 ROLOS)';
+
+function ehPapelHigienico(produto) {
+  const tokens = new Set(normalizarTextoBusca(produto));
+  return tokens.has('PAPEL') && (tokens.has('HIGIENICO') || tokens.has('HIGIENE'));
+}
+
 /**
  * Lista, pra cada item do PIM sem nome exato na aba Estoque, um <select>
  * com os produtos da categoria escolhida — pré-selecionado na sugestão do
@@ -7854,6 +7880,10 @@ let resolverItensRetiradaDados = null;
  * (encontrarMelhorItemEstoque, app.js), quando ele achar alguma. A escolha
  * final é sempre do usuário: a opção "Não descontar..." fica disponível
  * pra quem preferir manter o comportamento de hoje pra aquele item.
+ *
+ * Itens de papel higiênico (pendente.papelHigienico) são um caso especial:
+ * em vez do <select> genérico, mostram a pergunta fixa "rolo ou pacote?"
+ * com só essas duas opções, pra nunca descontar do item errado.
  */
 function abrirResolverItensRetiradaModal(pendentes, candidatos, dadosRetirada) {
   resolverItensRetiradaDados = dadosRetirada;
@@ -7875,6 +7905,39 @@ function abrirResolverItensRetiradaModal(pendentes, candidatos, dadosRetirada) {
 
     const optNaoDescontar = document.createElement('option');
     optNaoDescontar.value = '';
+
+    if (pendente.papelHigienico) {
+      const perguntaEl = document.createElement('div');
+      perguntaEl.className = 'resolver-item-pergunta';
+      perguntaEl.textContent = 'A quantidade a ser retirada se trata de unidade(s) de rolo ou pacote?';
+      row.appendChild(perguntaEl);
+
+      optNaoDescontar.textContent = 'Selecione...';
+      select.appendChild(optNaoDescontar);
+
+      const optRolo = document.createElement('option');
+      optRolo.value = PAPEL_HIGIENICO_PRODUTO_ROLO;
+      const estoqueRolo = stockData.find(s => s.produto === PAPEL_HIGIENICO_PRODUTO_ROLO);
+      optRolo.textContent = `Rolo — ${PAPEL_HIGIENICO_PRODUTO_ROLO}${estoqueRolo ? ` (saldo atual: ${formatDataLabelValue(estoqueRolo.total)})` : ''}`;
+      select.appendChild(optRolo);
+
+      const optPacote = document.createElement('option');
+      optPacote.value = PAPEL_HIGIENICO_PRODUTO_PACOTE;
+      const estoquePacote = stockData.find(s => s.produto === PAPEL_HIGIENICO_PRODUTO_PACOTE);
+      optPacote.textContent = `Pacote — ${PAPEL_HIGIENICO_PRODUTO_PACOTE}${estoquePacote ? ` (saldo atual: ${formatDataLabelValue(estoquePacote.total)})` : ''}`;
+      select.appendChild(optPacote);
+
+      select.value = '';
+      row.appendChild(select);
+      lista.appendChild(row);
+      return;
+    }
+
+    const perguntaEl = document.createElement('div');
+    perguntaEl.className = 'resolver-item-pergunta';
+    perguntaEl.textContent = 'Esse item não bate com nenhum nome exato cadastrado na categoria escolhida. Selecione a qual produto do Estoque ele corresponde, ou deixe como "Não descontar".';
+    row.appendChild(perguntaEl);
+
     optNaoDescontar.textContent = 'Não descontar do estoque (manter como está hoje)';
     select.appendChild(optNaoDescontar);
 

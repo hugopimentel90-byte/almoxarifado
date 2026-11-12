@@ -2548,6 +2548,12 @@ tr:hover td { background-color: var(--bg-primary); }
   word-break: break-word;
 }
 
+.resolver-item-pergunta {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.5rem;
+}
+
 .resolver-item-row select {
   width: 100%;
 }
