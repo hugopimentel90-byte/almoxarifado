@@ -3644,7 +3644,7 @@ function initializePontoPedidoModule() {
   document.getElementById('btnSeguintePontoCompraSelecionavel').addEventListener('click', handleSeguintePontoCompraSelecionavel);
   document.getElementById('btnCancelarPontoCompraFinalizar').addEventListener('click', handleCancelarPontoCompraFinalizar);
   document.getElementById('btnBaixarManifestacaoInteresse').addEventListener('click', handleBaixarManifestacaoInteresse);
-  document.getElementById('btnBaixarApendiceII').addEventListener('click', handleBaixarApendiceIIXlsx);
+  document.getElementById('btnBaixarApendiceII').addEventListener('click', handleBaixarApendiceIIPdf);
   document.getElementById('btnBaixarPoEditavelAtaNao').addEventListener('click', handleBaixarPoEditavelAtaNao);
 
   document.getElementById('btnAbrirListaPropriaAta').addEventListener('click', abrirListaPropriaAtaModal);
@@ -4110,6 +4110,10 @@ async function buscarPesquisaDePrecos(codigoItem) {
       dataCompra: r.dataCompra,
       precoUnitario: Number(r.precoUnitario) || 0,
       nomeFornecedor: r.nomeFornecedor || '',
+      // CNPJ do fornecedor ("número de identificação") — a API do
+      // Compras.gov já devolve esse campo, só não era usado até agora;
+      // vira a coluna de CNPJ no Apêndice II em PDF.
+      niFornecedor: r.niFornecedor || '',
       nomeUasg: r.nomeUasg || '',
       estado: r.estado || ''
     }));
@@ -4833,6 +4837,7 @@ async function handleConfirmarItemCatmat() {
     return {
       precoUnitario: p.precoUnitario,
       nomeFornecedor: p.nomeFornecedor,
+      niFornecedor: p.niFornecedor,
       dataCompra: p.dataCompra,
       nomeUasg: p.nomeUasg,
       estado: p.estado
@@ -4841,6 +4846,7 @@ async function handleConfirmarItemCatmat() {
 
   const resultado = {
     codigoItem: mapeamento ? mapeamento.codigoItem : null,
+    codigoPdm: mapeamento ? mapeamento.codigoPdm : null,
     descricaoItem: mapeamento ? mapeamento.descricaoItem : item.produto,
     unidade,
     qtdMinima: qtdMinimaStr === '' ? null : Number(qtdMinimaStr),
@@ -4895,6 +4901,7 @@ function finalizarFluxoCatmat() {
       produto: item.produto,
       descricaoItem: resultado.descricaoItem,
       codigoItem: resultado.codigoItem,
+      codigoPdm: resultado.codigoPdm,
       unidade: resultado.unidade,
       qtdMinima: resultado.qtdMinima,
       qtdMaxima: resultado.qtdMaxima,
@@ -4937,12 +4944,40 @@ function handleCancelarPontoCompraFinalizar() {
 
 /**
  * Converte uma string base64 (como guardada em pontocompra_documentos_fixos)
- * num Blob de .docx e dispara o download — mesmo padrão de baixarBlobComoArquivo.
+ * num Blob de .docx e dispara o download. O ETP e o TR têm, no lugar do
+ * valor estimado, os placeholders {{VALOR_ESTIMADO}}/{{VALOR_EXTENSO}} —
+ * aqui eles são trocados pelo valor calculado (mesma estimativa do
+ * Apêndice II: preço médio × QTD mínima, somado) antes do download, abrindo
+ * o .docx com JSZip (é um .zip por baixo). Documentos sem placeholder (DFD,
+ * Declaração) caem direto no fallback e baixam o blob original, sem abrir
+ * o zip à toa.
  */
-function baixarDocumentoFixoBase64(base64, nomeArquivo) {
+async function baixarDocumentoFixoBase64(base64, nomeArquivo) {
   const binario = atob(base64);
   const bytes = new Uint8Array(binario.length);
   for (let i = 0; i < binario.length; i++) bytes[i] = binario.charCodeAt(i);
+
+  try {
+    const zip = await JSZip.loadAsync(bytes);
+    const documentXmlPath = 'word/document.xml';
+    const arquivoXml = zip.file(documentXmlPath);
+    if (arquivoXml) {
+      let xml = await arquivoXml.async('string');
+      if (xml.includes('{{VALOR_ESTIMADO}}') || xml.includes('{{VALOR_EXTENSO}}')) {
+        const totalGeral = calcularTotalGeralPontoCompra(catmatFlowItensFinais);
+        const valorFormatado = totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const valorExtenso = valorPorExtensoReais(totalGeral);
+        xml = xml.split('{{VALOR_ESTIMADO}}').join(valorFormatado).split('{{VALOR_EXTENSO}}').join(valorExtenso);
+        zip.file(documentXmlPath, xml);
+        const blobAtualizado = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+        baixarBlobComoArquivo(blobAtualizado, nomeArquivo);
+        return;
+      }
+    }
+  } catch (error) {
+    console.error('Erro ao resolver placeholders do documento fixo, baixando o original:', error);
+  }
+
   const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
   baixarBlobComoArquivo(blob, nomeArquivo);
 }
@@ -5123,89 +5158,137 @@ async function handleBaixarManifestacaoInteresse() {
 }
 
 /**
- * Monta o Apêndice II - Relação de Itens em .xlsx (mesmo cabeçalho da
- * Manifestação de Interesse) — os mesmos itens, mais os até 3 preços
- * escolhidos na Pesquisa de Preços (Etapa B) e seu preço médio, e uma
- * coluna Total (preço médio × QTD mínima), com o somatório geral na
- * última linha. Usa a biblioteca xlsx (SheetJS, window.XLSX, carregada
- * via CDN no index.html) — gerada 100% no navegador, igual ao .docx.
+ * Preço médio (até 3 cotações escolhidas na Pesquisa de Preços) × QTD
+ * mínima, somado por todos os itens — "a estimativa das etapas anteriores
+ * de pesquisa de preço e média" usada tanto no Apêndice II quanto nos
+ * valores dinâmicos do ETP/TR (ver valorPorExtensoReais/baixarDocumentoFixoBase64).
  */
-function gerarApendiceIIXlsx(itens, cabecalho) {
-  const linhas = [];
-  linhas.push(['MARINHA DO BRASIL']);
-  linhas.push(['CENTRO DE INTENDÊNCIA DA MARINHA EM LADÁRIO']);
-  linhas.push([`MANIFESTAÇÃO DE INTERESSE DE PARTICIPAÇÃO NA IRP ${cabecalho.ano}`]);
-  linhas.push([cabecalho.titulo]);
-  linhas.push([`NUP: ${cabecalho.nup || ''}`]);
-  linhas.push([`NOME DA OM: ${cabecalho.nomeOm}`]);
-  linhas.push([`UASG: ${cabecalho.uasg}`]);
-  linhas.push([]);
-  linhas.push(['APÊNDICE II - RELAÇÃO DE ITENS']);
-  linhas.push([]);
-
-  const linhaCabecalhoTabela = linhas.length;
-  linhas.push(['ITEM', 'ESPECIFICAÇÃO', 'CATMAT', 'UNIDADE DE MEDIDA', 'QTD MÍN. A SER ADQUIRIDA', 'QTD MÁX. A SER ADQUIRIDA', 'QTD TOTAL', 'PREÇO 1 (R$)', 'PREÇO 2 (R$)', 'PREÇO 3 (R$)', 'PREÇO MÉDIO (R$)', 'TOTAL (R$)']);
-
+function calcularTotalGeralPontoCompra(itens) {
   let totalGeral = 0;
-  itens.forEach((item, i) => {
+  (itens || []).forEach(item => {
     const precos = (item.precos || []).map(p => Number(p.precoUnitario)).filter(v => !isNaN(v));
     const precoMedio = precos.length > 0 ? precos.reduce((a, b) => a + b, 0) / precos.length : null;
     const total = (precoMedio !== null && item.qtdMinima) ? precoMedio * item.qtdMinima : null;
     if (total !== null) totalGeral += total;
-
-    linhas.push([
-      i + 1,
-      item.descricaoItem || item.produto,
-      item.codigoItem || '',
-      item.unidade || '',
-      item.qtdMinima ?? '',
-      item.qtdMaxima ?? '',
-      item.qtdTotal ?? '',
-      precos[0] ?? '',
-      precos[1] ?? '',
-      precos[2] ?? '',
-      precoMedio ?? '',
-      total ?? ''
-    ]);
   });
-
-  const linhaTotalGeral = linhas.length;
-  linhas.push(['', '', '', '', '', '', '', '', '', '', 'TOTAL GERAL', totalGeral]);
-
-  const ws = XLSX.utils.aoa_to_sheet(linhas);
-  ws['!cols'] = [
-    { wch: 6 }, { wch: 55 }, { wch: 10 }, { wch: 18 }, { wch: 10 }, { wch: 10 }, { wch: 10 },
-    { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 14 }
-  ];
-
-  // Formata como moeda as colunas de preço/total, do começo dos itens até a linha do total geral.
-  const colunasMoeda = [7, 8, 9, 10, 11]; // PREÇO 1/2/3, PREÇO MÉDIO, TOTAL
-  for (let linha = linhaCabecalhoTabela + 1; linha <= linhaTotalGeral; linha++) {
-    colunasMoeda.forEach(col => {
-      const endereco = XLSX.utils.encode_cell({ r: linha, c: col });
-      const celula = ws[endereco];
-      if (celula && typeof celula.v === 'number') celula.z = '"R$" #,##0.00';
-    });
-  }
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Apêndice II');
-  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  return new Blob([arrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  return totalGeral;
 }
 
-function handleBaixarApendiceIIXlsx() {
+/** CNPJ cru (só dígitos, ex.: "59536886000135") -> "59.536.886/0001-35". */
+function formatarCnpj(ni) {
+  const digitos = String(ni || '').replace(/\D/g, '');
+  if (digitos.length !== 14) return ni || '';
+  return digitos.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+}
+
+/**
+ * Monta o Apêndice II - Relação de Itens em PDF, no modelo do "Mapa
+ * Comparativo de Preços" (anexo do usuário): cabeçalho da BFLa, tabela
+ * ITEM/DESCRIÇÃO/PDM/CATMAT/UF/QTD/COTAÇÃO-1/2/3/P.MÉDIO/P.TOTAL (cada
+ * célula de cotação com preço + fornecedor + CNPJ empilhados), linha TOTAL
+ * GLOBAL, observação legal e bloco de assinatura — mesmo padrão jsPDF +
+ * autoTable já usado em exportRelatorioPDF/exportHistoricoEstoquePDF.
+ */
+function gerarApendiceIIPdf(itens, cabecalho) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: 'landscape' });
+  const larguraPagina = doc.internal.pageSize.getWidth();
+  const meio = larguraPagina / 2;
+
+  doc.setFontSize(13);
+  doc.setFont(undefined, 'bold');
+  doc.text('BASE FLUVIAL DE LADÁRIO', meio, 14, { align: 'center' });
+  doc.text('DEPARTAMENTO DE INTENDÊNCIA', meio, 20, { align: 'center' });
+  doc.setFontSize(12);
+  doc.text('MAPA COMPARATIVO DE PREÇOS', meio, 28, { align: 'center' });
+  doc.setFontSize(10);
+  doc.setFont(undefined, 'normal');
+  doc.text(cabecalho.titulo || '', meio, 34, { align: 'center' });
+
+  const celulaCotacao = (preco) => {
+    if (preco === undefined || preco === null) return '—';
+    const linhas = [formatCurrencyBRL(preco.precoUnitario)];
+    if (preco.nomeFornecedor) linhas.push(preco.nomeFornecedor);
+    if (preco.niFornecedor) linhas.push(`CNPJ: ${formatarCnpj(preco.niFornecedor)}`);
+    return linhas.join('\n');
+  };
+
+  const corpo = itens.map((item, i) => {
+    const precos = item.precos || [];
+    const valoresPreco = precos.map(p => Number(p.precoUnitario)).filter(v => !isNaN(v));
+    const precoMedio = valoresPreco.length > 0 ? valoresPreco.reduce((a, b) => a + b, 0) / valoresPreco.length : null;
+    const total = (precoMedio !== null && item.qtdMinima) ? precoMedio * item.qtdMinima : null;
+
+    return [
+      i + 1,
+      item.descricaoItem || item.produto,
+      item.codigoPdm || '—',
+      item.codigoItem || '—',
+      item.unidade || '—',
+      item.qtdMinima ?? '—',
+      celulaCotacao(precos[0]),
+      celulaCotacao(precos[1]),
+      celulaCotacao(precos[2]),
+      precoMedio !== null ? formatCurrencyBRL(precoMedio) : '—',
+      total !== null ? formatCurrencyBRL(total) : '—'
+    ];
+  });
+
+  const totalGeral = calcularTotalGeralPontoCompra(itens);
+
+  doc.autoTable({
+    startY: 40,
+    margin: { left: 10, right: 10 },
+    head: [['ITEM', 'DESCRIÇÃO DO SERVIÇO', 'PDM', 'CATMAT', 'UF', 'QTD', 'COTAÇÃO – 1', 'COTAÇÃO – 2', 'COTAÇÃO – 3', 'P. MÉDIO', 'P. TOTAL']],
+    body: corpo,
+    foot: [['', '', '', '', '', '', '', '', '', 'TOTAL GLOBAL', formatCurrencyBRL(totalGeral)]],
+    styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 2, valign: 'middle' },
+    headStyles: { fillColor: [120, 20, 20], textColor: 255, fontStyle: 'bold', halign: 'center' },
+    footStyles: { fillColor: [255, 217, 102], textColor: [30, 30, 30], fontStyle: 'bold' },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      1: { cellWidth: 48 },
+      2: { halign: 'center', cellWidth: 14 },
+      3: { halign: 'center', cellWidth: 14 },
+      4: { halign: 'center', cellWidth: 10 },
+      5: { halign: 'center', cellWidth: 12 },
+      6: { cellWidth: 36 },
+      7: { cellWidth: 36 },
+      8: { cellWidth: 36 },
+      // P. MÉDIO/P. TOTAL são só um valor em R$ (ex.: "R$ 3.923,33") sem
+      // espaço nenhum pra quebrar a linha — precisam de largura de sobra
+      // pra não forçar a quebra no meio do número (era exatamente o bug
+      // visto no print: "R$ 3.923" numa linha e ",33" na outra).
+      9: { cellWidth: 22, halign: 'right' },
+      10: { cellWidth: 24, halign: 'right' }
+    }
+  });
+
+  const finalY = doc.lastAutoTable.finalY + 8;
+  doc.setFontSize(8);
+  doc.text('OBS: A PESQUISA DE PREÇOS FOI REALIZADA COM BASE NOS PARÂMETROS CONSTANTE NO ART. 5º, DA IN SEGES 65/2021', 14, finalY);
+
+  doc.setFontSize(10);
+  doc.text('Ladário/MS, na data da assinatura.', meio, finalY + 16, { align: 'center' });
+  doc.text('HUGO LEONARDO MOREIRA PIMENTEL', meio, finalY + 30, { align: 'center' });
+  doc.text('Segundo-Tenente (RM2-EN)', meio, finalY + 36, { align: 'center' });
+  doc.text('Gestor de Material', meio, finalY + 42, { align: 'center' });
+
+  return doc.output('blob');
+}
+
+function handleBaixarApendiceIIPdf() {
   const cabecalho = lerCabecalhoPontoCompraFinalizar();
   if (!cabecalho) return;
 
   try {
-    const blob = gerarApendiceIIXlsx(catmatFlowItensFinais, cabecalho);
+    const blob = gerarApendiceIIPdf(catmatFlowItensFinais, cabecalho);
     const tituloSeguro = (cabecalho.titulo.replace(/[^a-zA-Z0-9]+/g, '_') || 'Apendice_II');
-    baixarBlobComoArquivo(blob, `Apendice_II_Relacao_de_Itens_${tituloSeguro}.xlsx`);
+    baixarBlobComoArquivo(blob, `Apendice_II_Relacao_de_Itens_${tituloSeguro}.pdf`);
   } catch (error) {
     console.error("Erro ao gerar o Apêndice II:", error);
     const errorEl = document.getElementById('pontoCompraFinalizarError');
-    errorEl.textContent = 'Erro ao gerar a planilha Excel. Tente novamente.';
+    errorEl.textContent = 'Erro ao gerar o PDF. Tente novamente.';
     errorEl.classList.remove('hidden');
   }
 }
@@ -6055,6 +6138,92 @@ function renderPedidoObtencaoItemsList() {
 
 function formatCurrencyBRL(value) {
   return (Number(value) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+// --- VALOR POR EXTENSO (ETP item 8 / TR item 10.1, Ponto de Compra) ---
+
+const EXTENSO_UNIDADES = ['', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove'];
+const EXTENSO_DEZ_A_DEZENOVE = ['dez', 'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove'];
+const EXTENSO_DEZENAS = ['', '', 'vinte', 'trinta', 'quarenta', 'cinquenta', 'sessenta', 'setenta', 'oitenta', 'noventa'];
+const EXTENSO_CENTENAS = ['', 'cento', 'duzentos', 'trezentos', 'quatrocentos', 'quinhentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos'];
+const EXTENSO_ESCALAS = [
+  { singular: '', plural: '' },
+  { singular: 'mil', plural: 'mil' },
+  { singular: 'milhão', plural: 'milhões' },
+  { singular: 'bilhão', plural: 'bilhões' }
+];
+
+function extensoBlocoAte999(n) {
+  if (n === 0) return '';
+  if (n === 100) return 'cem';
+  const partes = [];
+  const centena = Math.floor(n / 100);
+  const resto = n % 100;
+  if (centena > 0) partes.push(EXTENSO_CENTENAS[centena]);
+  if (resto > 0) {
+    if (resto < 10) partes.push(EXTENSO_UNIDADES[resto]);
+    else if (resto < 20) partes.push(EXTENSO_DEZ_A_DEZENOVE[resto - 10]);
+    else {
+      const dezena = Math.floor(resto / 10);
+      const unidade = resto % 10;
+      partes.push(unidade === 0 ? EXTENSO_DEZENAS[dezena] : `${EXTENSO_DEZENAS[dezena]} e ${EXTENSO_UNIDADES[unidade]}`);
+    }
+  }
+  return partes.join(' e ');
+}
+
+/** Número inteiro (0 a 999.999.999.999) por extenso, sem unidade monetária. */
+function extensoInteiro(n) {
+  if (n === 0) return 'zero';
+
+  const grupos = [];
+  let resto = n;
+  let escala = 0;
+  while (resto > 0) {
+    const grupo = resto % 1000;
+    if (grupo > 0) grupos.unshift({ valor: grupo, escala });
+    resto = Math.floor(resto / 1000);
+    escala++;
+  }
+
+  const partes = grupos.map((g, i) => {
+    if (g.escala === 0) return extensoBlocoAte999(g.valor);
+
+    // "mil" sozinho não leva "um" na frente (1.000 = "mil", não "um mil"),
+    // mas milhão/bilhão levam ("um milhão") — só essas escalas maiores
+    // seguem a concordância normal.
+    const bloco = (g.escala === 1 && g.valor === 1) ? '' : extensoBlocoAte999(g.valor);
+    const nomeEscala = g.valor === 1 ? EXTENSO_ESCALAS[g.escala].singular : EXTENSO_ESCALAS[g.escala].plural;
+
+    // "de" só aparece quando milhão/bilhão é a ÚLTIMA parte do número (nada
+    // de escala menor depois) — é aí que ele fica colado direto na unidade
+    // monetária: "um milhão DE reais", mas "um milhão e quinhentos mil
+    // reais" (sem "de", porque tem "e quinhentos mil" no meio).
+    const precisaDe = g.escala >= 2 && i === grupos.length - 1;
+
+    return [bloco, nomeEscala, precisaDe ? 'de' : ''].filter(Boolean).join(' ');
+  });
+
+  if (partes.length === 1) return partes[0];
+  return partes.slice(0, -1).join(', ') + ' e ' + partes[partes.length - 1];
+}
+
+/**
+ * Converte um valor em reais (ex.: 588378.85) no texto por extenso usado
+ * nos documentos do Ponto de Compra (ETP item 8 / TR item 10.1), ex.:
+ * "quinhentos e oitenta e oito mil e trezentos e setenta e oito reais e
+ * oitenta e cinco centavos".
+ */
+function valorPorExtensoReais(valor) {
+  const valorArredondado = Math.round((Number(valor) || 0) * 100) / 100;
+  const reaisInt = Math.floor(valorArredondado);
+  const centavos = Math.round((valorArredondado - reaisInt) * 100);
+
+  const textoReais = `${extensoInteiro(reaisInt)} ${reaisInt === 1 ? 'real' : 'reais'}`;
+  if (centavos === 0) return textoReais;
+
+  const textoCentavos = `${extensoInteiro(centavos)} ${centavos === 1 ? 'centavo' : 'centavos'}`;
+  return `${textoReais} e ${textoCentavos}`;
 }
 
 /**

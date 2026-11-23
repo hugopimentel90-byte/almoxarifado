@@ -14,8 +14,11 @@
   <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
   <!-- docx para exportação do Pedido de Obtenção também em Word (.docx), editável -->
   <script src="https://cdn.jsdelivr.net/npm/docx@9.3.0/dist/index.iife.js"></script>
-  <!-- xlsx (SheetJS) para o Apêndice II - Relação de Itens, em Excel -->
+  <!-- xlsx (SheetJS) para a extração em Excel da aba Relatórios -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- JSZip para abrir os .docx fixos do Ponto de Compra (ETP/TR) e trocar
+       os placeholders de valor estimado pelo valor calculado na hora do download -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <!-- PDF.js para extrair texto (Produto/Quantidade) dos documentos de Liberação -->
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <!-- Cliente do Supabase — Fase 2 da migração (ver USE_SUPABASE no app.js).
@@ -1527,7 +1530,7 @@
           <div class="form-actions" style="padding: 1.5rem;">
             <button id="btnCancelarPontoCompraFinalizar" class="btn btn-secondary">Cancelar</button>
             <button id="btnBaixarManifestacaoInteresse" class="btn btn-submit">Baixar Manifestação de Interesse (.docx)</button>
-            <button id="btnBaixarApendiceII" class="btn btn-secondary">Baixar Apêndice II - Relação de Itens (.xlsx)</button>
+            <button id="btnBaixarApendiceII" class="btn btn-secondary">Baixar Apêndice II - Relação de Itens (.pdf)</button>
             <button id="btnBaixarPoEditavelAtaNao" class="btn btn-secondary">Baixar PO Editável (.docx)</button>
           </div>
           <!-- Documentos fixos (ETP/TR/Declaração/DFD) — só aparecem quando a
