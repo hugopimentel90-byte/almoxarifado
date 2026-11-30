@@ -7812,7 +7812,10 @@ function handleRegistrarRetiradaDeLiberacao() {
 function populateSetorRequisitanteOptions(selectEl) {
   selectEl.innerHTML = '<option value="">Selecione o setor...</option>';
 
-  const uniqueSectors = [...new Set(rawData.map(item => item.setor))].filter(Boolean).sort();
+  // "Almoxarifado" sempre aparece, mesmo que ainda não tenha nenhuma
+  // retirada registrada com esse setor — ele também retira material pra
+  // sua própria rotina de limpeza, não é só quem já apareceu no histórico.
+  const uniqueSectors = [...new Set([...rawData.map(item => item.setor), 'Almoxarifado'])].filter(Boolean).sort();
   uniqueSectors.forEach(s => {
     const opt = document.createElement('option');
     opt.value = s;
