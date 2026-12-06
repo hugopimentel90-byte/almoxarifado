@@ -535,6 +535,13 @@ let currentLiberacaoCardId = null;
 let currentLiberacaoItems = []; // Itens (Produto/Quantidade) do card aberto no momento, editável só na etapa Encarregado
 let liberacaoRegistrarRetiradaCardId = null; // Card sendo registrado no modal de Setor/Categoria/Tempo
 
+// Histórico de Retiradas (aba Retirada) — mesmo padrão de paginação do
+// Histórico de PIMs Liberados, só que a fonte é rawData (Registro) em vez
+// de liberacaoCards.
+const RETIRADA_HISTORICO_PAGE_SIZE = 15;
+let retiradaHistoricoSearchQuery = '';
+let retiradaHistoricoPage = 1;
+
 // Lista de colunas obrigatórias
 const REQUIRED_HEADERS = ['produto', 'qtd', 'un', 'data', 'setor', 'pedido', 'mes', 'categoria', 'precomedio'];
 
@@ -842,6 +849,7 @@ function switchTab(tabName) {
     resetWithdrawalForm();
     showRetiradaScreen('categories');
     stockLevelsFetchPromise = fetchStockLevels();
+    renderRetiradaHistorico();
   } else if (tabName === 'entrada') {
     menuEntrada.classList.add('active');
     viewEntrada.classList.remove('hidden');
@@ -1764,6 +1772,19 @@ function initializeWithdrawalModule() {
     showRetiradaScreen('categories');
   });
 
+  // Histórico de Retiradas (busca por pedido + modal de itens)
+  document.getElementById('retiradaHistoricoSearch').addEventListener('input', (e) => {
+    retiradaHistoricoSearchQuery = e.target.value;
+    retiradaHistoricoPage = 1; // Nova busca sempre volta pra primeira página
+    renderRetiradaHistorico();
+  });
+  document.getElementById('btnFecharRetiradaHistoricoItens').addEventListener('click', fecharRetiradaHistoricoItensModal);
+  document.getElementById('retiradaHistoricoItensModal').addEventListener('click', (e) => {
+    if (e.target.id === 'retiradaHistoricoItensModal') {
+      fecharRetiradaHistoricoItensModal();
+    }
+  });
+
   // Botão dropdown multiselect
   const btnSelect = document.getElementById('btnSelectItems');
   const dropdown = document.getElementById('itemsDropdown');
@@ -2553,6 +2574,172 @@ function resetWithdrawalForm() {
   document.getElementById('selectedItemsRowsContainer').classList.add('hidden');
   updateMultiselectLabel();
   resetWithdrawalTimer();
+}
+
+// --- HISTÓRICO DE RETIRADAS (aba Retirada) ---
+
+/**
+ * Agrupa rawData por "pedido", só as linhas de retirada manual
+ * (observacao === "Retirada manual" — mesmo critério que updateKPIs já usa
+ * pra distinguir esse caminho do de Liberação, ver kpiRetrabalho). Pedido é
+ * campo obrigatório no formulário de Retirada, então serve de identificador
+ * de uma operação inteira sem precisar de outra coluna de "lote".
+ */
+function agruparRetiradasManuaisPorPedido() {
+  const porPedido = new Map();
+  rawData.forEach(item => {
+    if (item.observacao !== 'Retirada manual') return;
+    const pedido = item.pedido;
+    if (!pedido || pedido === 'Sem Pedido') return;
+
+    if (!porPedido.has(pedido)) {
+      porPedido.set(pedido, {
+        pedido,
+        data: item.data,
+        dataStr: item.dataStr,
+        setor: item.setor,
+        categoria: item.categoria,
+        itens: []
+      });
+    }
+    porPedido.get(pedido).itens.push({ produto: item.produto, qtd: item.qtd, un: item.un });
+  });
+  return [...porPedido.values()];
+}
+
+/**
+ * Tabela de Histórico de Retiradas, na tela de categorias da aba Retirada —
+ * mesmo padrão de busca (por número do pedido) + paginação do Histórico de
+ * PIMs Liberados, só que listando pedidos em vez de cards.
+ */
+function renderRetiradaHistorico() {
+  const tbody = document.getElementById('retiradaHistoricoTableBody');
+  if (!tbody) return;
+
+  let grupos = agruparRetiradasManuaisPorPedido();
+
+  const query = retiradaHistoricoSearchQuery.trim().toLowerCase();
+  if (query) {
+    grupos = grupos.filter(g => String(g.pedido || '').toLowerCase().includes(query));
+  }
+
+  // Mais recentes primeiro
+  grupos = grupos.slice().sort((a, b) => {
+    const da = a.data instanceof Date ? a.data.getTime() : 0;
+    const db = b.data instanceof Date ? b.data.getTime() : 0;
+    return db - da;
+  });
+
+  tbody.innerHTML = '';
+
+  if (grupos.length === 0) {
+    const message = query
+      ? 'Nenhum pedido encontrado para essa busca'
+      : 'Nenhuma retirada no histórico ainda';
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-secondary); padding: 2rem;">${message}</td></tr>`;
+    renderRetiradaHistoricoPagination(0);
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(grupos.length / RETIRADA_HISTORICO_PAGE_SIZE));
+  if (retiradaHistoricoPage > totalPages) {
+    retiradaHistoricoPage = totalPages;
+  }
+
+  const startIndex = (retiradaHistoricoPage - 1) * RETIRADA_HISTORICO_PAGE_SIZE;
+  const pageItems = grupos.slice(startIndex, startIndex + RETIRADA_HISTORICO_PAGE_SIZE);
+
+  pageItems.forEach(grupo => {
+    const tr = document.createElement('tr');
+
+    const pedidoCell = document.createElement('td');
+    pedidoCell.textContent = grupo.pedido;
+    tr.appendChild(pedidoCell);
+
+    const dataCell = document.createElement('td');
+    dataCell.textContent = grupo.dataStr || '—';
+    tr.appendChild(dataCell);
+
+    const setorCell = document.createElement('td');
+    setorCell.textContent = grupo.setor;
+    tr.appendChild(setorCell);
+
+    const categoriaCell = document.createElement('td');
+    categoriaCell.textContent = grupo.categoria;
+    tr.appendChild(categoriaCell);
+
+    const itensCell = document.createElement('td');
+    itensCell.style.textAlign = 'center';
+    const btnVer = document.createElement('button');
+    btnVer.type = 'button';
+    btnVer.className = 'btn btn-secondary';
+    btnVer.textContent = `Ver itens (${grupo.itens.length})`;
+    btnVer.addEventListener('click', () => abrirRetiradaHistoricoItensModal(grupo));
+    itensCell.appendChild(btnVer);
+    tr.appendChild(itensCell);
+
+    tbody.appendChild(tr);
+  });
+
+  renderRetiradaHistoricoPagination(grupos.length);
+}
+
+function renderRetiradaHistoricoPagination(totalItems) {
+  const container = document.getElementById('retiradaHistoricoPagination');
+  if (!container) return;
+
+  container.innerHTML = '';
+
+  const totalPages = Math.ceil(totalItems / RETIRADA_HISTORICO_PAGE_SIZE);
+  if (totalPages <= 1) return;
+
+  const goToPage = (page) => {
+    retiradaHistoricoPage = page;
+    renderRetiradaHistorico();
+  };
+
+  const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
+  prevBtn.className = 'pagination-btn pagination-nav';
+  prevBtn.textContent = 'Anterior';
+  prevBtn.disabled = retiradaHistoricoPage === 1;
+  prevBtn.addEventListener('click', () => goToPage(retiradaHistoricoPage - 1));
+  container.appendChild(prevBtn);
+
+  for (let page = 1; page <= totalPages; page++) {
+    const pageBtn = document.createElement('button');
+    pageBtn.type = 'button';
+    pageBtn.className = 'pagination-btn' + (page === retiradaHistoricoPage ? ' active' : '');
+    pageBtn.textContent = String(page);
+    pageBtn.addEventListener('click', () => goToPage(page));
+    container.appendChild(pageBtn);
+  }
+
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'pagination-btn pagination-nav';
+  nextBtn.textContent = 'Próxima';
+  nextBtn.disabled = retiradaHistoricoPage === totalPages;
+  nextBtn.addEventListener('click', () => goToPage(retiradaHistoricoPage + 1));
+  container.appendChild(nextBtn);
+}
+
+/** Lista os itens de um pedido do Histórico, reaproveitando createLiberacaoItemRow (modo somente leitura). */
+function abrirRetiradaHistoricoItensModal(grupo) {
+  document.getElementById('retiradaHistoricoItensPedido').textContent = grupo.pedido;
+  document.getElementById('retiradaHistoricoItensMeta').textContent = `${grupo.setor} · ${grupo.categoria} · ${grupo.dataStr || '—'}`;
+
+  const lista = document.getElementById('retiradaHistoricoItensLista');
+  lista.innerHTML = '';
+  grupo.itens.forEach((item, index) => {
+    lista.appendChild(createLiberacaoItemRow({ produto: `${item.produto} (${item.un || 'un'})`, qtd: item.qtd }, index, false));
+  });
+
+  document.getElementById('retiradaHistoricoItensModal').classList.remove('hidden');
+}
+
+function fecharRetiradaHistoricoItensModal() {
+  document.getElementById('retiradaHistoricoItensModal').classList.add('hidden');
 }
 
 // --- CRONÔMETRO DE TEMPO DE RETIRADA ---

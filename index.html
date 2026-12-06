@@ -381,6 +381,25 @@
     </div>
   </div>
 
+  <!-- Modal: itens de uma retirada do Histórico de Retiradas (aba Retirada) —
+       somente leitura, reaproveita createLiberacaoItemRow (modo readonly). -->
+  <div id="retiradaHistoricoItensModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h2 class="modal-title">Itens da Retirada</h2>
+      <p class="modal-subtitle">
+        Pedido <strong id="retiradaHistoricoItensPedido"></strong> — <span id="retiradaHistoricoItensMeta"></span>
+      </p>
+
+      <div class="liberacao-items-section">
+        <div id="retiradaHistoricoItensLista" class="liberacao-items-list"></div>
+      </div>
+
+      <div class="form-actions" style="margin-top: 1.5rem;">
+        <button id="btnFecharRetiradaHistoricoItens" class="btn btn-secondary">Fechar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal de edição direta de um produto do Estoque (lápis na Consulta de Estoque) —
        só aparece com o Supabase ativado (ver podeEditarEstoque em app.js), já que
        enquanto o site usa a planilha a edição continua sendo feita direto no Sheets. -->
@@ -954,6 +973,40 @@
               <div class="category-card-desc">Itens administrativos gerais e demandas da prefeitura</div>
             </div>
           </div>
+
+          <!-- Histórico das retiradas feitas por este caminho (observacao =
+               "Retirada manual" no Registro) — mesmo padrão de tabela com
+               busca + paginação já usado no Histórico de PIMs Liberados. -->
+          <section class="table-card" style="margin-top: 1.5rem;">
+            <div class="table-header">
+              <div class="table-title">Histórico de Retiradas</div>
+              <div class="table-search">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                </svg>
+                <input type="text" id="retiradaHistoricoSearch" placeholder="Buscar por número do pedido...">
+              </div>
+            </div>
+
+            <div class="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Pedido</th>
+                    <th>Data</th>
+                    <th>Setor</th>
+                    <th>Categoria</th>
+                    <th style="text-align: center;">Itens</th>
+                  </tr>
+                </thead>
+                <tbody id="retiradaHistoricoTableBody">
+                  <tr><td colspan="5" style="text-align: center; color: var(--text-secondary); padding: 2rem;">Nenhuma retirada no histórico ainda</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="pagination" id="retiradaHistoricoPagination"></div>
+          </section>
         </section>
 
         <!-- Tela 2: Formulário de Lançamento -->
