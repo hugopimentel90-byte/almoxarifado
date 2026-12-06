@@ -540,6 +540,7 @@ let liberacaoRegistrarRetiradaCardId = null; // Card sendo registrado no modal d
 // de liberacaoCards.
 const RETIRADA_HISTORICO_PAGE_SIZE = 15;
 let retiradaHistoricoSearchQuery = '';
+let retiradaHistoricoMesFiltro = ''; // "YYYY-MM", vazio = todos os meses
 let retiradaHistoricoPage = 1;
 
 // Lista de colunas obrigatórias
@@ -1772,10 +1773,15 @@ function initializeWithdrawalModule() {
     showRetiradaScreen('categories');
   });
 
-  // Histórico de Retiradas (busca por pedido + modal de itens)
+  // Histórico de Retiradas (busca por pedido + filtro de mês + modal de itens)
   document.getElementById('retiradaHistoricoSearch').addEventListener('input', (e) => {
     retiradaHistoricoSearchQuery = e.target.value;
-    retiradaHistoricoPage = 1; // Nova busca sempre volta pra primeira página
+    retiradaHistoricoPage = 1; // Novo filtro sempre volta pra primeira página
+    renderRetiradaHistorico();
+  });
+  document.getElementById('retiradaHistoricoMesFilter').addEventListener('input', (e) => {
+    retiradaHistoricoMesFiltro = e.target.value;
+    retiradaHistoricoPage = 1;
     renderRetiradaHistorico();
   });
   document.getElementById('btnFecharRetiradaHistoricoItens').addEventListener('click', fecharRetiradaHistoricoItensModal);
@@ -2623,6 +2629,13 @@ function renderRetiradaHistorico() {
     grupos = grupos.filter(g => String(g.pedido || '').toLowerCase().includes(query));
   }
 
+  if (retiradaHistoricoMesFiltro) {
+    const [anoFiltro, mesFiltro] = retiradaHistoricoMesFiltro.split('-').map(Number);
+    grupos = grupos.filter(g =>
+      g.data instanceof Date && g.data.getFullYear() === anoFiltro && (g.data.getMonth() + 1) === mesFiltro
+    );
+  }
+
   // Mais recentes primeiro
   grupos = grupos.slice().sort((a, b) => {
     const da = a.data instanceof Date ? a.data.getTime() : 0;
@@ -2633,8 +2646,8 @@ function renderRetiradaHistorico() {
   tbody.innerHTML = '';
 
   if (grupos.length === 0) {
-    const message = query
-      ? 'Nenhum pedido encontrado para essa busca'
+    const message = (query || retiradaHistoricoMesFiltro)
+      ? 'Nenhum pedido encontrado para esse filtro'
       : 'Nenhuma retirada no histórico ainda';
     tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-secondary); padding: 2rem;">${message}</td></tr>`;
     renderRetiradaHistoricoPagination(0);

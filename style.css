@@ -876,6 +876,22 @@ header {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
+.table-filter-mes {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  font-family: var(--font-family);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  outline: none;
+  transition: var(--transition);
+  color: var(--text-primary);
+}
+
+.table-filter-mes:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
 .table-search svg {
   position: absolute;
   left: 0.75rem;
